@@ -7,7 +7,8 @@
 //   - A floor is ROWS x COLS = 6 x 7 nodes (42 max).
 //   - Node[r][c] = { n,e,s,w: bool wall, feature: "none"|"up"|"down" }
 //   - Player pos = { row, col, facing } with facing 0=N 1=E 2=S 3=W.
-//   - vista() returns wall slices for the 2-deep first-person view.
+//   - vista() returns logical lookahead slices; renderView() returns the
+//     depth-tested wall columns and matching camera used by the QML renderer.
 
 var ROWS = 6
 var COLS = 7
@@ -214,6 +215,102 @@ function vista(floor, pos) {
   return out
 }
 
+// ---------------------------------------------------------------------------
+// First-person spatial model
+// ---------------------------------------------------------------------------
+// The old cell-band painter drew every opening on a side onto the same stack
+// of trapezoids. A near opening could therefore paint over a branch farther
+// ahead, and a lateral hallway had no geometrically correct back wall. This
+// grid-edge raycaster keeps the existing node/wall contract but gives the QML
+// canvas a depth-tested wall hit for every screen column instead.
+//
+// The camera sits 0.45 cell behind the player's center. Besides matching the
+// old renderer's roomier framing, that puts the current cell's side edges in
+// an 80-degree FOV, so IMMEDIATE side openings have enough screen space.
+var RAYCAST_FOV = 80 * Math.PI / 180
+var RAYCAST_CAMERA_BACK = 0.45
+var RAYCAST_PROJECTION = 1.2
+
+function renderView(floor, pos, columnCount) {
+  var count = Math.max(3, Math.min(640, Math.floor(columnCount || 240)))
+  var facing = pos.facing
+  var rightD = (facing + 1) % 4
+  var cameraRow = pos.row + 0.5 - DR[facing] * RAYCAST_CAMERA_BACK
+  var cameraCol = pos.col + 0.5 - DC[facing] * RAYCAST_CAMERA_BACK
+  var plane = Math.tan(RAYCAST_FOV / 2)
+  var columns = []
+
+  for (var i = 0; i < count; i++) {
+    // Sample pixel centers, not the extreme edges of the FOV.
+    var cameraX = 2 * (i + 0.5) / count - 1
+    var rayX = DC[facing] + DC[rightD] * plane * cameraX
+    var rayY = DR[facing] + DR[rightD] * plane * cameraX
+    var r = pos.row, c = pos.col
+    var stepC = rayX < 0 ? -1 : 1
+    var stepR = rayY < 0 ? -1 : 1
+    var deltaC = rayX === 0 ? Infinity : Math.abs(1 / rayX)
+    var deltaR = rayY === 0 ? Infinity : Math.abs(1 / rayY)
+    var nextC = rayX < 0 ? (cameraCol - c) * deltaC
+                         : (c + 1 - cameraCol) * deltaC
+    var nextR = rayY < 0 ? (cameraRow - r) * deltaR
+                         : (r + 1 - cameraRow) * deltaR
+    var hit = null
+
+    // DDA over CELL EDGES rather than solid blocks: every maze node is floor,
+    // and its n/e/s/w flags decide whether the ray may enter the next node.
+    // nextC/nextR are ray parameters along the unnormalised direction. Since
+    // the forward component is always one, the hit parameter is already the
+    // perpendicular camera distance — no fisheye correction is necessary.
+    for (var steps = 0; steps < 64 && !hit; steps++) {
+      var crossC = nextC < nextR
+      var d = crossC ? (stepC > 0 ? 1 : 3) : (stepR > 0 ? 2 : 0)
+      var distance = crossC ? nextC : nextR
+      var nr = r + (crossC ? 0 : stepR)
+      var nc = c + (crossC ? stepC : 0)
+      var outside = nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS
+      if (hasWall(floor, r, c, d) || outside) {
+        var along = crossC ? cameraRow + distance * rayY
+                           : cameraCol + distance * rayX
+        var offset = along - Math.floor(along)
+        // Guard only floating-point fuzz at a corner; preserve real offsets.
+        if (offset < 0) offset = 0
+        if (offset > 1) offset = 1
+        hit = {
+          distance: distance,
+          row: r, col: c, dir: d,
+          side: crossC ? 1 : 0, // 1 = E/W face, 0 = N/S face
+          wallOffset: offset
+        }
+      } else if (crossC) {
+        c = nc
+        nextC += deltaC
+      } else {
+        r = nr
+        nextR += deltaR
+      }
+    }
+
+    // Generated floors are closed at their boundary, so this is defensive
+    // only. Keeping a finite far hit is safer than painting an undefined band.
+    if (!hit) hit = { distance: ROWS + COLS, row: -1, col: -1,
+                      dir: facing, side: 0, wallOffset: 0 }
+    columns.push(hit)
+  }
+  return {
+    columns: columns,
+    projection: RAYCAST_PROJECTION,
+    // Matching left/right rays let the canvas floor-cast with exactly the
+    // same perspective as the walls; no second camera model to drift apart.
+    camera: {
+      row: cameraRow, col: cameraCol,
+      leftRow: DR[facing] - DR[rightD] * plane,
+      leftCol: DC[facing] - DC[rightD] * plane,
+      rightRow: DR[facing] + DR[rightD] * plane,
+      rightCol: DC[facing] + DC[rightD] * plane
+    }
+  }
+}
+
 // Attempt to step in `dir` (0 forward, 1 right, 2 back, 3 left) relative to
 // facing. Returns new pos (unchanged coordinates when walled).
 function move(floor, pos, dir) {
@@ -235,6 +332,6 @@ if (typeof module !== "undefined" && module.exports) {
     ROWS: ROWS, COLS: COLS, DR: DR, DC: DC,
     rngFromSeed: rngFromSeed, generate: generate, VISTA_DEPTH: VISTA_DEPTH,
     hasWall: hasWall, vista: vista, traceSidePassage: traceSidePassage,
-    move: move, turn: turn
+    renderView: renderView, move: move, turn: turn
   }
 }

@@ -25,7 +25,7 @@ import "Enchant.js" as Enchant
 
 // Dungeons of Omakon — game window.
 // Phase 3: real procedurally generated floors (Dungeon.js) rendered as a
-// pseudo-3D first-person view 2 nodes deep, with arrow-driven turn/move,
+// grid-edge-raycast first-person view, with arrow-driven turn/move,
 // stairs overlays, and an explored-masked automap.
 Item {
   id: root
@@ -1601,12 +1601,6 @@ Item {
         border.width: 2
         clip: true
 
-        readonly property color wallNear: "#8a7f66"
-        readonly property color wallFar:  "#565045"
-        readonly property color endNear:  "#6e6552"
-        readonly property color endFar:   "#3c3830"
-        readonly property color voidCol:  "#0a0b10"
-
         // Sky (ceiling) and floor slabs.
         Rectangle { anchors.left: parent.left; anchors.right: parent.right
                     anchors.top: parent.top; height: parent.height / 2
@@ -1615,17 +1609,10 @@ Item {
                     anchors.bottom: parent.bottom; height: parent.height / 2
                     color: "#1b1712" }
 
-        // Pseudo-3D cell-forward renderer. The view is composed of trapezoid
-        // wall Ungl panels whose footprints match the perspective of a
-        // 2-node-deep corridor; panels only render where the maze data says
-        // there is a wall, so what you see IS the floor plan.
-        //
-        // Geometry: forward cell face = full viewport. Depth-1 end wall is a
-        // centered rect 0.62w x 0.62h covering 0.19->0.81 on both axes. The
-        // depth-1 side corridors (when that cell's left/right is OPEN) show
-        // through the strips left/right of the end rect; when closed, side
-        // wall trapezoids fill frame->end edges. Same construction repeats
-        // between the end rect (0.62) and depth-2 rect (0.30).
+        // Grid-edge raycast renderer. Dungeon.js traces the actual maze walls
+        // and returns the nearest hit for each screen column, so lateral
+        // openings and parallel halls keep their real perspective and occlusion.
+        // The canvas below is deliberately only shading + presentation.
         Canvas {
           id: scene3d
           anchors.fill: parent
@@ -1636,147 +1623,108 @@ Item {
             // Canvas persists between paints — clear fully first or old wall
             // slices linger and smear over the new frame.
             ctx.clearRect(0, 0, W, H)
-            var W2 = W / 2, H2 = H / 2
+            var H2 = H / 2
 
-            // face geometry at depth d (0 = current cell, 1..4): half-size of
-            // the projected square face, centered. Scale series uses roughly
-            // harmonic falloff (1/(d+1)) so successive cells read at even
-            // visual steps; with depth-4 the farthest perceptible segment is
-            // four cells away — enough to see a three-cells-away side branch
-            // or a four-cells-away end wall clearly.
-            var base = Math.min(W2, H2)
-            var half = [base, base * 0.62, base * 0.40, base * 0.26, base * 0.17]
-
-            function faceRect(d) {
-              if (d === 0) return { x: 0, y: 0, w: W, h: H }
-              return { x: W2 - half[d], y: H2 - half[d], w: half[d] * 2, h: half[d] * 2 }
+            function rgb(c) {
+              return "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")"
+            }
+            function mix(a, b, t) {
+              return [a[0] + (b[0] - a[0]) * t,
+                      a[1] + (b[1] - a[1]) * t,
+                      a[2] + (b[2] - a[2]) * t]
             }
 
-            function wallQuad(d, side) { // side: -1 left, +1 right; d = cell depth
-              return sideQuad(d - 1, d, side)
+            // Subtle perspective bands keep the empty floor/ceiling from
+            // reading as a flat two-tone backdrop behind the architecture.
+            var bands = 16
+            for (var b = 0; b < bands; b++) {
+              var t = b / (bands - 1)
+              var y0 = Math.floor(b * H2 / bands)
+              var y1 = Math.floor((b + 1) * H2 / bands)
+              ctx.fillStyle = rgb(mix([10, 12, 18], [25, 25, 30], t))
+              ctx.fillRect(0, y0, W, y1 - y0 + 1)
+              ctx.fillStyle = rgb(mix([15, 14, 13], [31, 25, 18], t))
+              ctx.fillRect(0, H - y1, W, y1 - y0 + 1)
             }
 
-            function fillQuad(pts, color) {
-              ctx.beginPath()
-              ctx.moveTo(pts[0][0], pts[0][1])
-              for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
-              ctx.closePath()
-              ctx.fillStyle = color
-              ctx.fill()
-            }
-            function fillFace(d, color) {
-              var r = faceRect(d)
-              ctx.fillStyle = color
-              ctx.fillRect(r.x, r.y, r.w, r.h)
-            }
+            // Two physical pixels per ray retains crisp retro edges without
+            // spending time on subpixel detail the Canvas cannot show.
+            var rayCount = Math.max(120, Math.min(640, Math.ceil(W / 2)))
+            var frame = Dungeon.renderView(root.floor, root.pos, rayCount)
+            var rays = frame.columns
+            var stripW = W / rayCount
+            var fog = [13, 13, 15]
 
-            var v = root.view
-            if (v.length !== 4) return
-
-            // Bright close → dark far (classic flashlight falloff).
-            var colEnd  = ["#6e6552", "#51493c", "#3c362c", "#2a2620"]
-            var colSide = ["#8a7f66", "#605847", "#453f34", "#332e27"]
-            // Side-passage interiors: lit near, receding dark far. The
-            // mouth of an open side is NEVER sky/floor — looking through
-            // it shows the passage's dark, whatever is at its end.
-            var colPass  = ["#282018", "#1c1611", "#13100c", "#0c0a08"]
-            // A staircase where the side passage ends reads warm.
-            var colStair = ["#7a5f2e", "#564522", "#382e19", "#241e12"]
-
-            // sideQuad(a, b, side): the side-column strip between face
-            // boundaries a and b (a < b, 0..4; boundary 0 = viewport edge).
-            // wallQuad(d, side) is sideQuad(d-1, d, side).
-            function sideQuad(a, b, side) {
-              function ex(bb) {
-                if (bb === 0) return side < 0 ? 0 : W
-                var f = faceRect(bb)
-                return side < 0 ? f.x : f.x + f.w
-              }
-              function ey0(bb) { return bb === 0 ? 0 : faceRect(bb).y }
-              function ey1(bb) { return bb === 0 ? H : faceRect(bb).y + faceRect(bb).h }
-              return [[ex(a), ey0(a)], [ex(b), ey0(b)],
-                      [ex(b), ey1(b)], [ex(a), ey1(a)]]
-            }
-            function wallQuad(d, side) { return sideQuad(d - 1, d, side) }
-
-            // paintSidePassage(d, side, endDist, terminus): the side
-            // passage one cell off-axis at depth d (d=0 = your own cell).
-            // endDist (from the vista trace): 1 = dead-end alcove, 2..4 =
-            // hallway continues that many cells, 0 = still open past the
-            // 4th band (render the dark continuation, no visible terminus).
-            // The passage's MOUTH is the band-d face edge (boundary d);
-            // its interior spans bands d..B-1 and its terminus wall spans
-            // band B = d + endDist (clamped to 4). Together they tile the
-            // side column exactly — no sky/floor leak in the opening.
-            function paintSidePassage(d, side, sd, term) {
-              var B = (sd === 0) ? 4 : Math.min(d + sd, 4)
-              fillQuad(sideQuad(d, B - 1, side), colPass[Math.min(d, 3)])
-              if (sd >= 1) {
-                var ci = Math.min(B - 1, 3)
-                fillQuad(sideQuad(B - 1, B, side),
-                         term !== "none" ? colStair[ci] : colEnd[ci])
+            // Floor-cast a sparse stone grid with the SAME camera rays as the
+            // walls. Walls paint over it afterwards, providing depth occlusion
+            // automatically. The walkable width of side and parallel passages
+            // now remains visible instead of collapsing into an unlit void.
+            var cam = frame.camera
+            var floorStep = 3
+            for (var fy = Math.floor(H2) + 1; fy < H; fy += floorStep) {
+              var rowDistance = (H * frame.projection / 2) / (fy - H2)
+              var leftRow = cam.row + cam.leftRow * rowDistance
+              var leftCol = cam.col + cam.leftCol * rowDistance
+              var deltaRow = (cam.rightRow - cam.leftRow) * rowDistance
+              var deltaCol = (cam.rightCol - cam.leftCol) * rowDistance
+              var floorLight = Math.max(0.10, Math.min(0.90, 1.35 / (rowDistance + 0.65)))
+              var floorBase = mix(fog, [62, 49, 35], floorLight)
+              for (var fx = 0; fx < W; fx += floorStep) {
+                var worldRow = leftRow + deltaRow * fx / W
+                var worldCol = leftCol + deltaCol * fx / W
+                var fracR = worldRow - Math.floor(worldRow)
+                var fracC = worldCol - Math.floor(worldCol)
+                var grout = fracR < 0.035 || fracR > 0.965 || fracC < 0.035 || fracC > 0.965
+                var alternate = (Math.floor(worldRow) + Math.floor(worldCol)) % 2 === 0
+                var shade = grout ? 0.48 : (alternate ? 1.06 : 0.94)
+                ctx.fillStyle = rgb([floorBase[0] * shade, floorBase[1] * shade, floorBase[2] * shade])
+                ctx.fillRect(fx, fy, floorStep + 0.25, floorStep + 0.25)
               }
             }
 
-            // Perception rules (what the canvas may paint, per vista data):
-            //   * cell(d).left/right: wall on that cell's side edge → slab
-            //     spanning face(d-1) -> face(d) (pass B, over the passages).
-            //   * cell(d).end: wall on that cell's far edge → face(d).
-            //   * An OPEN side at depth d shows the side passage: dark
-            //     interior + terminus wall from the trace (pass A). The
-            //     partition slabs of the continuing cells (their side
-            //     walls) are painted in pass B over the interior, so a
-            //     hallway behind a turn still reads: mouth → dark →
-            //     inner walls → end wall (or stairs).
-            //   * wallAt(0): forward edge of YOUR cell is blocked → whole
-            //     viewport (nose against the wall).
+            var prevHit = null, prevTop = 0, prevWallH = 0
+            for (var i = 0; i < rays.length; i++) {
+              var hit = rays[i]
+              var distance = Math.max(0.05, hit.distance)
+              var wallH = Math.min(H * 2, H * frame.projection / distance)
+              var top = H2 - wallH / 2
+              var x = i * stripW
+              var light = Math.max(0.12, Math.min(1, 1.45 / (distance + 0.55)))
+              // E/W and N/S faces retain the old side/end-wall contrast;
+              // distance fog now varies continuously instead of by cell band.
+              var base = hit.side ? [138, 127, 102] : [110, 101, 82]
+              ctx.fillStyle = rgb(mix(fog, base, light))
+              ctx.fillRect(x, top, stripW + 0.35, wallH)
 
-            // Pass A: side-passage interiors + terminus walls. Nearer
-            // depths paint LATER (over deeper ones) — the mouth of a
-            // shallower opening is the same physical hallway, one cell
-            // nearer, and must read on top.
-            for (var d = 4; d >= 0; d--) {
-              if (d === 0) {
-                if (!root.wallAt(3)) {
-                  var ld0 = (root.pos.facing + 3) % 4
-                  var tL0 = Dungeon.traceSidePassage(root.floor,
-                    root.pos.row + Dungeon.DR[ld0], root.pos.col + Dungeon.DC[ld0],
-                    root.pos.facing)
-                  paintSidePassage(0, -1, tL0.endDist, tL0.terminus)
-                }
-                if (!root.wallAt(1)) {
-                  var rd0 = (root.pos.facing + 1) % 4
-                  var tR0 = Dungeon.traceSidePassage(root.floor,
-                    root.pos.row + Dungeon.DR[rd0], root.pos.col + Dungeon.DC[rd0],
-                    root.pos.facing)
-                  paintSidePassage(0, 1, tR0.endDist, tR0.terminus)
-                }
-              } else {
-                var sl = v[d - 1]
-                if (sl.visible && !sl.left && sl.sideL)
-                  paintSidePassage(d, -1, sl.sideL.endDist, sl.sideL.terminus)
-                if (sl.visible && !sl.right && sl.sideR)
-                  paintSidePassage(d, 1, sl.sideR.endDist, sl.sideR.terminus)
+              // Restrained masonry joints make wall length and junction
+              // corners legible without introducing a new texture asset.
+              var mortar = Math.max(1, Math.min(2, wallH / 180))
+              ctx.fillStyle = "rgba(10,9,8,0.22)"
+              ctx.fillRect(x, top + wallH / 3, stripW + 0.35, mortar)
+              ctx.fillRect(x, top + wallH * 2 / 3, stripW + 0.35, mortar)
+              var outerJoint = hit.wallOffset < 0.018 || hit.wallOffset > 0.982
+              var innerJoint = Math.abs(hit.wallOffset - 0.5) < 0.018
+              if (outerJoint) {
+                ctx.fillRect(x, top, stripW + 0.35, wallH / 3)
+                ctx.fillRect(x, top + wallH * 2 / 3, stripW + 0.35, wallH / 3)
+              } else if (innerJoint) {
+                ctx.fillRect(x, top + wallH / 3, stripW + 0.35, wallH / 3)
               }
-            }
 
-            // Ring r of the side column (sideQuad(r, r+1) = wallQuad(r+1))
-            // is the side wall of corridor cell depth r. Gate: ring 0 =
-            // your own cell (wallAt(±1)); ring r >= 1 = v[r-1].left/right.
-            if (root.wallAt(3)) fillQuad(wallQuad(1, -1), colSide[0])
-            if (root.wallAt(1)) fillQuad(wallQuad(1, 1), colSide[0])
-            for (var n = 1; n < 4; n++) {           // rings 1..3
-              var sl2 = v[n - 1]
-              if (!sl2.visible) continue
-              if (sl2.left) fillQuad(wallQuad(n + 1, -1), colSide[n])
-              if (sl2.right) fillQuad(wallQuad(n + 1, 1), colSide[n])
+              // A depth discontinuity is a real architectural corner, not a
+              // paint-order artifact. A restrained seam makes that corner
+              // legible even when two wall planes share a similar palette.
+              if (i > 0 && Math.abs(prevHit.distance - hit.distance) > 0.05 &&
+                  (prevHit.row !== hit.row || prevHit.col !== hit.col || prevHit.dir !== hit.dir)) {
+                var seamTop = Math.min(top, prevTop)
+                var seamBottom = Math.max(top + wallH, prevTop + prevWallH)
+                ctx.fillStyle = "rgba(5,5,7,0.42)"
+                ctx.fillRect(x - 0.5, seamTop, 1.25, seamBottom - seamTop)
+              }
+              prevHit = hit
+              prevTop = top
+              prevWallH = wallH
             }
-            for (var d2 = 1; d2 <= 4; d2++) {
-              var slice = v[d2 - 1]
-              if (!slice.visible) continue
-              if (slice.end) fillFace(d2, colEnd[d2 - 1])
-            }
-            if (root.wallAt(0)) fillFace(0, colEnd[0])
           }
 
           onWidthChanged: requestPaint()
