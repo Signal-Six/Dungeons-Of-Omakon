@@ -10,9 +10,9 @@ score.
 
 | | |
 | --- | --- |
-| ![Gameplay](Screenshots/screenshot-2026-09-03_19-01-33.png) | ![Gameplay](Screenshots/screenshot-2026-09-03_19-02-11.png) |
-| ![Gameplay](Screenshots/screenshot-2026-09-03_19-03-11.png) | ![Gameplay](Screenshots/screenshot-2026-09-03_19-03-27.png) |
-| ![Gameplay](Screenshots/screenshot-2026-09-03_19-03-46.png) | |
+| ![Gameplay](Screenshots/screenshot-2026-09-03_19-01-33.png) | ![Gameplay](Screenshots/screenshot1.png) |
+| ![Gameplay](Screenshots/screenshot4.png) | ![Gameplay](Screenshots/screenshot2.png) |
+| ![Gameplay](Screenshots/screenshot3.png) | |
 
 Dungeons of Omakon is an [Omarchy](https://omarchy.org) shell plugin — a
 Quickshell bar widget + exclusive-focus game window. All game logic
