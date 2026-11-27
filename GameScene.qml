@@ -57,6 +57,15 @@ Item {
   // mode: "loading" -> "menu" (no active run) | "game" (run live) | "archive"
   //       | "newgame" (name entry) | "dead" (death screen)
   property string mode: "loading"
+
+  // Keyboard handlers live on the inner frame below. Loader/window activation
+  // and the new-game TextInput can otherwise leave Qt's active focus on a
+  // different Item, so every transition into live play restores it explicitly.
+  function focusGameInput() {
+    if (mode === "game") frame.forceActiveFocus()
+  }
+  onModeChanged: if (mode === "game") Qt.callLater(focusGameInput)
+
   property var archive: []
   property string runName: ""
   property string runStarted: ""
@@ -1775,6 +1784,7 @@ Item {
             anchors.fill: parent
             enabled: !blocked
             onClicked: {
+              root.focusGameInput()
               if (parent.dir === 3) root.turn(-1)
               else if (parent.dir === 1) root.turn(1)
               else if (parent.dir === 0) root.move(0)
@@ -2241,7 +2251,7 @@ Item {
               font.family: styleShim.font.menuFamily
               font.pixelSize: 15
               maximumLength: 18
-              focus: true
+              focus: root.mode === "newgame"
               Keys.onReturnPressed: root.confirmNewGame(text)
               Keys.onEnterPressed: root.confirmNewGame(text)
             }

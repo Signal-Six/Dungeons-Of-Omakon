@@ -221,7 +221,10 @@ Panel {
     Timer {
       id: focusPrimeTimer
       interval: 120
-      onTriggered: win.focusPrimed = true
+      onTriggered: {
+        win.focusPrimed = true
+        if (sceneLoader.item) sceneLoader.item.focusGameInput()
+      }
     }
 
     Loader {

@@ -44,6 +44,9 @@ ApplicationWindow {
             item.loadEquipment(storage.readResource("qrc:/qt/qml/Omakon/data/equipment.json"))
             item.loadSpells(storage.readResource("qrc:/qt/qml/Omakon/data/spells.json"))
             item.bootLoad()
+            Qt.callLater(function() {
+                if (item.mode === "game") item.focusGameInput()
+            })
         }
     }
 
@@ -57,8 +60,9 @@ ApplicationWindow {
         close.accepted = true
     }
 
-    Component.onCompleted: {
-        // Focus the loaded scene so arrow-key movement works out of the box.
-        if (game.item) game.forceActiveFocus()
+    // A Loader is not the scene's key-handling frame. Restore that frame when
+    // the OS window becomes active (including alt-tab back into a live run).
+    onActiveChanged: {
+        if (active && game.item && game.item.mode === "game") game.item.focusGameInput()
     }
 }
